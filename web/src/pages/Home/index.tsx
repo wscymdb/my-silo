@@ -23,7 +23,10 @@ import {
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../providers/AppProvider';
 import ItemActions from './components/ItemActions';
+import UploadDialog from './components/UploadDialog';
+import { useUploads } from '../../providers/UploadProvider';
 import { writeClipboard } from '../../lib/clipboard';
+import { formatSize } from '../../lib/formatSize';
 
 interface Breadcrumb {
   id: string;
@@ -47,6 +50,7 @@ interface Item {
 export default function HomePage() {
   const { token, setToken, showToast } = useApp();
   const navigate = useNavigate();
+  const { revision: uploadRevision } = useUploads();
 
   // 目录与导航状态
   const [searchParams, setSearchParams] = useSearchParams();
@@ -105,15 +109,19 @@ export default function HomePage() {
 
   // 拖拽上传状态
   const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [uploading, setUploading] = useState<boolean>(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [uploadDialog, setUploadDialog] = useState<{ files: File[]; folder: string; path: Breadcrumb[] } | null>(null);
+  const uploadFiles = (files: FileList | File[] = []) => {
+    if (uploadDialog) return;
+    setIsDragging(false);
+    setUploadDialog({ files: Array.from(files), folder: currentFolderId, path: breadcrumbs });
+  };
 
   useEffect(() => {
     if (token) {
       fetchItems(currentFolderId);
     }
     return () => itemsAbort.current?.abort();
-  }, [token, currentFolderId]);
+  }, [token, currentFolderId, uploadRevision]);
 
   const fetchItems = async (folderId: string) => {
     if (folderId !== currentFolderRef.current) return;
@@ -153,40 +161,10 @@ export default function HomePage() {
     setToken('');
   };
 
-  const uploadFiles = async (files: FileList | File[]) => {
-    if (!files || files.length === 0) return;
-    setUploading(true);
-    const formData = new FormData();
-    for (let i = 0; i < files.length; i++) {
-      formData.append('files', files[i]);
-    }
-    formData.append('parent_id', currentFolderId);
-    formData.append('access_type', 'public');
-
-    try {
-      const res = await fetch('/api/items/upload', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: formData
-      });
-      if (res.ok) {
-        showToast('已上传');
-        fetchItems(currentFolderId);
-      } else {
-        const err = await res.json();
-        showToast(err.error || '上传失败');
-      }
-    } catch {
-      showToast('上传出错');
-    } finally {
-      setUploading(false);
-    }
-  };
-
   // 监听剪贴板粘贴直接上传
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
-      if (!token) return;
+      if (!token || uploadDialog) return;
       const clipboardItems = e.clipboardData?.items;
       if (!clipboardItems) return;
       const files: File[] = [];
@@ -203,7 +181,7 @@ export default function HomePage() {
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [token, currentFolderId]);
+  }, [token, currentFolderId, uploadDialog]);
 
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -365,14 +343,6 @@ export default function HomePage() {
     }
   };
 
-  const formatSize = (bytes: number) => {
-    if (bytes === 0) return '--';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-  };
-
   const filteredItems = items.filter(it =>
     it.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
@@ -382,6 +352,7 @@ export default function HomePage() {
     <div
       className="min-h-screen w-full bg-white flex flex-col font-sans text-zinc-950 selection:bg-zinc-900 selection:text-white"
       onDragOver={e => {
+        if (uploadDialog) return;
         e.preventDefault();
         setIsDragging(true);
       }}
@@ -401,17 +372,6 @@ export default function HomePage() {
           <p className="text-sm font-medium text-zinc-900">释放以添加到当前目录</p>
         </div>
       )}
-
-      {/* 隐藏的上传 input */}
-      <input
-        type="file"
-        multiple
-        ref={fileInputRef}
-        className="hidden"
-        onChange={e => {
-          if (e.target.files) uploadFiles(e.target.files);
-        }}
-      />
 
       {/* 顶部通栏 Navbar (shadcn 规范高度 56px) */}
       <header className="h-14 border-b border-zinc-200/80 px-6 flex items-center justify-between gap-4 bg-white sticky top-0 z-20">
@@ -468,12 +428,11 @@ export default function HomePage() {
 
           {/* 上传文件 (Primary 黑底白字主按钮) */}
           <button
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
+            onClick={() => uploadFiles()}
             className="inline-flex h-8 items-center justify-center rounded-md bg-zinc-900 px-3.5 text-xs font-medium text-zinc-50 shadow-xs hover:bg-zinc-900/90 transition-colors gap-1.5 disabled:opacity-50"
           >
             <Upload className="w-3.5 h-3.5" />
-            {uploading ? '上传中...' : '上传'}
+            上传
           </button>
 
           <div className="h-4 w-px bg-zinc-200 mx-1" />
@@ -806,6 +765,9 @@ export default function HomePage() {
           </div>
         )}
       </main>
+
+      {uploadDialog && <UploadDialog initialFolder={uploadDialog.folder} initialPath={uploadDialog.path} initialFiles={uploadDialog.files}
+        onClose={() => setUploadDialog(null)} onDirectoryCreated={() => void fetchItems(currentFolderRef.current)} />}
 
       {/* shadcn 规范 Modal 弹窗：新建文件夹 */}
       {newFolderOpen && (

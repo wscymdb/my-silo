@@ -5,12 +5,23 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"my-silo/internal/config"
 	"my-silo/internal/ipfilter"
 )
+
+const uploadSizeSetting = "max_size_mb"
+
+func effectiveUploadSizeMB(value string, fallback int64) int64 {
+	size, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || size < 1 || size > config.MaxUploadSizeMB {
+		return fallback
+	}
+	return size
+}
 
 type SettingsHandler struct {
 	db  *sql.DB
@@ -64,7 +75,8 @@ func (h *SettingsHandler) GetSettings(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"settings": gin.H{
-			"custom_domain":        customDomain,
+			"custom_domain":       customDomain,
+			"max_size_mb":         effectiveUploadSizeMB(settingsMap[uploadSizeSetting], h.cfg.MaxSizeMB),
 			"default_access_type": defaultAccess,
 			"global_allowed_ips":  globalAllowedIPs,
 			"global_blocked_ips":  globalBlockedIPs,
@@ -84,6 +96,7 @@ func (h *SettingsHandler) GetSettings(c *gin.Context) {
 func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 	var req struct {
 		CustomDomain      *string `json:"custom_domain"`
+		MaxSizeMB         *int64  `json:"max_size_mb"`
 		DefaultAccessType *string `json:"default_access_type"`
 		GlobalAllowedIPs  *string `json:"global_allowed_ips"`
 		GlobalBlockedIPs  *string `json:"global_blocked_ips"`
@@ -94,17 +107,44 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
+	settings := make(map[string]string)
+	if req.MaxSizeMB != nil {
+		if *req.MaxSizeMB < 1 || *req.MaxSizeMB > config.MaxUploadSizeMB {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "单文件上传上限必须是有效的正整数（MB）"})
+			return
+		}
+		settings[uploadSizeSetting] = strconv.FormatInt(*req.MaxSizeMB, 10)
+	}
 	if req.CustomDomain != nil {
-		h.setSetting("custom_domain", strings.TrimRight(strings.TrimSpace(*req.CustomDomain), "/"))
+		settings["custom_domain"] = strings.TrimRight(strings.TrimSpace(*req.CustomDomain), "/")
 	}
 	if req.DefaultAccessType != nil {
-		h.setSetting("default_access_type", *req.DefaultAccessType)
+		settings["default_access_type"] = *req.DefaultAccessType
 	}
 	if req.GlobalAllowedIPs != nil {
-		h.setSetting("global_allowed_ips", strings.TrimSpace(*req.GlobalAllowedIPs))
+		settings["global_allowed_ips"] = strings.TrimSpace(*req.GlobalAllowedIPs)
 	}
 	if req.GlobalBlockedIPs != nil {
-		h.setSetting("global_blocked_ips", strings.TrimSpace(*req.GlobalBlockedIPs))
+		settings["global_blocked_ips"] = strings.TrimSpace(*req.GlobalBlockedIPs)
+	}
+
+	if len(settings) > 0 {
+		tx, err := h.db.BeginTx(c.Request.Context(), nil)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置失败"})
+			return
+		}
+		defer tx.Rollback()
+		for key, value := range settings {
+			if err := setSetting(tx, key, value); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置失败"})
+				return
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置失败"})
+			return
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "配置更新成功"})
@@ -118,7 +158,10 @@ func (h *SettingsHandler) RegenerateAPIKey(c *gin.Context) {
 		return
 	}
 	newKey := "silo_" + hex.EncodeToString(bytes)
-	h.setSetting("api_key", newKey)
+	if err := setSetting(h.db, "api_key", newKey); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存密钥失败"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"api_key": newKey,
@@ -126,10 +169,13 @@ func (h *SettingsHandler) RegenerateAPIKey(c *gin.Context) {
 	})
 }
 
-func (h *SettingsHandler) setSetting(key, val string) {
-	h.db.Exec(`
+func setSetting(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, key, val string) error {
+	_, err := db.Exec(`
 		INSERT INTO settings (key, value, updated_at)
 		VALUES (?, ?, CURRENT_TIMESTAMP)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
 	`, key, val)
+	return err
 }

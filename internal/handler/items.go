@@ -112,6 +112,24 @@ func (h *ItemsHandler) ListItems(c *gin.Context) {
 	})
 }
 
+// validateUploadDirectory also protects against a directory deleted while the upload form was open.
+func (h *ItemsHandler) validateUploadDirectory(c *gin.Context, parentID string) bool {
+	if parentID == "" || parentID == "root" {
+		return true
+	}
+	var isDir bool
+	err := h.db.QueryRow("SELECT is_dir FROM items WHERE id = ?", parentID).Scan(&isDir)
+	if err == sql.ErrNoRows || (err == nil && !isDir) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "上传目录不存在或已删除，请重新选择"})
+		return false
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取上传目录失败"})
+		return false
+	}
+	return true
+}
+
 // CreateFolder 创建新文件夹
 func (h *ItemsHandler) CreateFolder(c *gin.Context) {
 	var req struct {
@@ -120,6 +138,10 @@ func (h *ItemsHandler) CreateFolder(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
+		return
+	}
+
+	if !h.validateUploadDirectory(c, req.ParentID) {
 		return
 	}
 
@@ -166,6 +188,9 @@ func (h *ItemsHandler) UploadFiles(c *gin.Context) {
 	}
 
 	parentID := c.PostForm("parent_id")
+	if !h.validateUploadDirectory(c, parentID) {
+		return
+	}
 	accessType := c.DefaultPostForm("access_type", model.AccessPublic)
 	allowedIPs := c.PostForm("allowed_ips")
 
@@ -174,17 +199,23 @@ func (h *ItemsHandler) UploadFiles(c *gin.Context) {
 		parentIDVal = parentID
 	}
 
-	createdItems := make([]model.Item, 0)
-	maxBytes := h.cfg.MaxSizeMB * 1024 * 1024
-
-	for _, fileHeader := range files {
-		if fileHeader.Size > maxBytes {
-			c.JSON(http.StatusRequestEntityTooLarge, gin.H{
-				"error": fmt.Sprintf("文件 %s 超过大小限制 (%dMB)", fileHeader.Filename, h.cfg.MaxSizeMB),
-			})
+	var savedLimit string
+	err = h.db.QueryRowContext(c.Request.Context(), "SELECT value FROM settings WHERE key = ?", uploadSizeSetting).Scan(&savedLimit)
+	if err != nil && err != sql.ErrNoRows {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取上传大小限制失败"})
+		return
+	}
+	maxSizeMB := effectiveUploadSizeMB(savedLimit, h.cfg.MaxSizeMB)
+	maxBytes := maxSizeMB * 1024 * 1024
+	for _, file := range files {
+		if file.Size > maxBytes {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": fmt.Sprintf("文件 %s 超过大小限制 (%dMB)", file.Filename, maxSizeMB)})
 			return
 		}
+	}
 
+	createdItems := make([]model.Item, 0)
+	for _, fileHeader := range files {
 		fileID := generateShortID()
 		// 安全生成磁盘存储名，根据哈希前缀分散子文件夹（如 uploads/a1/b2/...）
 		subDir := filepath.Join(h.cfg.DataDir, "uploads", fileID[:2])
@@ -367,6 +398,12 @@ func detectMimeType(filename string) string {
 		return "image/svg+xml"
 	case ".mp4":
 		return "video/mp4"
+	case ".m4v":
+		return "video/mp4"
+	case ".mov":
+		return "video/quicktime"
+	case ".ogv":
+		return "video/ogg"
 	case ".webm":
 		return "video/webm"
 	case ".mp3":

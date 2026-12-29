@@ -3,10 +3,14 @@ package config
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 )
+
+// MaxUploadSizeMB is the largest limit that fits in an int64 byte count.
+const MaxUploadSizeMB = math.MaxInt64 / (1024 * 1024)
 
 type Config struct {
 	Port           string
@@ -42,7 +46,7 @@ func Load() *Config {
 	}
 
 	maxSizeMB, err := strconv.ParseInt(maxSizeMBStr, 10, 64)
-	if err != nil || maxSizeMB <= 0 {
+	if err != nil || maxSizeMB <= 0 || maxSizeMB > MaxUploadSizeMB {
 		maxSizeMB = 500
 	}
 

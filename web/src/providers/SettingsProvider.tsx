@@ -4,6 +4,7 @@ import { writeClipboard } from '../lib/clipboard';
 
 interface SettingsData {
   custom_domain: string;
+  max_size_mb: number;
   default_access_type: 'public' | 'ip_whitelist' | 'private';
   global_allowed_ips: string;
   global_blocked_ips: string;
@@ -25,6 +26,8 @@ function useSettingsState() {
 
   // 配置状态
   const [customDomain, setCustomDomain] = useState<string>('');
+  const [maxSizeMB, setMaxSizeMB] = useState('');
+  const [savedMaxSizeMB, setSavedMaxSizeMB] = useState<number | null>(null);
   const [defaultAccessType, setDefaultAccessType] = useState<'public' | 'ip_whitelist' | 'private'>('public');
   const [globalAllowedIPs, setGlobalAllowedIPs] = useState<string>('');
   const [globalBlockedIPs, setGlobalBlockedIPs] = useState<string>('');
@@ -49,6 +52,8 @@ function useSettingsState() {
         const data = await res.json();
         const s: SettingsData = data.settings;
         setCustomDomain(s.custom_domain || '');
+        setMaxSizeMB(String(s.max_size_mb ?? ''));
+        setSavedMaxSizeMB(s.max_size_mb ?? null);
         setDefaultAccessType(s.default_access_type || 'public');
         setGlobalAllowedIPs(s.global_allowed_ips || '');
         setGlobalBlockedIPs(s.global_blocked_ips || '');
@@ -64,6 +69,11 @@ function useSettingsState() {
 
   const handleSaveGeneral = async (e: React.FormEvent) => {
     e.preventDefault();
+    const uploadLimit = Number(maxSizeMB);
+    if (!Number.isSafeInteger(uploadLimit) || uploadLimit < 1) {
+      showToast('单文件上传上限必须是正整数（MB）');
+      return;
+    }
     setSaving(true);
     try {
       const res = await fetch('/api/settings', {
@@ -74,13 +84,16 @@ function useSettingsState() {
         },
         body: JSON.stringify({
           custom_domain: customDomain,
+          max_size_mb: uploadLimit === savedMaxSizeMB ? undefined : uploadLimit,
           default_access_type: defaultAccessType
         })
       });
       if (res.ok) {
+        setSavedMaxSizeMB(uploadLimit);
         showToast('常规配置已保存');
       } else {
-        showToast('保存失败');
+        const data = await res.json().catch(() => null);
+        showToast(data?.error || '保存失败');
       }
     } catch {
       showToast('请求出错');
@@ -171,6 +184,8 @@ function useSettingsState() {
     saving,
     customDomain,
     setCustomDomain,
+    maxSizeMB,
+    setMaxSizeMB,
     defaultAccessType,
     setDefaultAccessType,
     globalAllowedIPs,

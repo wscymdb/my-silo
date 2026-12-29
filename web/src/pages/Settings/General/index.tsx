@@ -1,7 +1,10 @@
 import { useSettings } from '../../../providers/SettingsProvider';
 
 export default function GeneralPage() {
-  const { saving, customDomain, setCustomDomain, defaultAccessType, setDefaultAccessType, handleSaveGeneral } = useSettings();
+  const {
+    saving, customDomain, setCustomDomain, maxSizeMB, setMaxSizeMB,
+    defaultAccessType, setDefaultAccessType, handleSaveGeneral,
+  } = useSettings();
   return (
     <div className="space-y-6">
       <div>
@@ -24,6 +27,27 @@ export default function GeneralPage() {
             />
             <p className="text-[11px] text-zinc-500 mt-1.5">
               生成直链或 Markdown 语法时自动拼接此域名。留空则自动跟随当前浏览器访问地址。
+            </p>
+          </div>
+
+          <div className="pt-2 border-t border-zinc-100">
+            <label htmlFor="max-upload-size" className="block text-xs font-medium text-zinc-800 mb-1">
+              单文件上传上限（MB）
+            </label>
+            <input
+              id="max-upload-size"
+              type="number"
+              min={1}
+              step={1}
+              required
+              disabled={saving}
+              value={maxSizeMB}
+              onChange={e => setMaxSizeMB(e.target.value)}
+              aria-describedby="max-upload-size-description"
+              className="flex h-9 w-full rounded-md border border-zinc-200 bg-white px-3 text-xs shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-950"
+            />
+            <p id="max-upload-size-description" className="text-[11px] text-zinc-500 mt-1.5">
+              同时应用于网页上传和 API 上传。
             </p>
           </div>
 
