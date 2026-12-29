@@ -3,12 +3,58 @@ package handler
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"my-silo/internal/config"
 	"my-silo/internal/database"
 )
+
+func TestDeleteItemRemovesOnlyEmptyUploadSubdirectory(t *testing.T) {
+	f := newTextFixture(t)
+	f.router.DELETE("/api/items/:id", f.handler.DeleteItem)
+
+	uploads := filepath.Join(f.root, "uploads")
+	bucket := filepath.Join(uploads, "a1")
+	if err := os.Mkdir(bucket, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []struct{ id, path string }{
+		{"a100000001", filepath.Join("a1", "a100000001.txt")},
+		{"a100000002", filepath.Join("a1", "a100000002.txt")},
+		{"legacy", "legacy.txt"},
+	} {
+		if err := os.WriteFile(filepath.Join(uploads, file.path), []byte("hello"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.handler.db.Exec("INSERT INTO items (id, name, stored_path) VALUES (?, ?, ?)",
+			file.id, filepath.Base(file.path), filepath.Join("uploads", file.path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleteFile := func(id string) {
+		t.Helper()
+		res := f.request("DELETE", "/api/items/"+id, nil, false)
+		if res.Code != 200 {
+			t.Fatal(res.Code, res.Body.String())
+		}
+	}
+
+	deleteFile("a100000001")
+	if _, err := os.Stat(filepath.Join(bucket, "a100000002.txt")); err != nil {
+		t.Fatal(err)
+	}
+	deleteFile("a100000002")
+	if _, err := os.Stat(bucket); !os.IsNotExist(err) {
+		t.Fatalf("expected empty upload subdirectory to be removed, got %v", err)
+	}
+	deleteFile("legacy")
+	if info, err := os.Stat(uploads); err != nil || !info.IsDir() {
+		t.Fatalf("expected upload root to remain, got %v", err)
+	}
+}
 
 func TestListItemsValidatesParentDirectory(t *testing.T) {
 	gin.SetMode(gin.TestMode)

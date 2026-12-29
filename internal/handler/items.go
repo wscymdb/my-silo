@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -217,13 +218,6 @@ func (h *ItemsHandler) UploadFiles(c *gin.Context) {
 	createdItems := make([]model.Item, 0)
 	for _, fileHeader := range files {
 		fileID := generateShortID()
-		// 安全生成磁盘存储名，根据哈希前缀分散子文件夹（如 uploads/a1/b2/...）
-		subDir := filepath.Join(h.cfg.DataDir, "uploads", fileID[:2])
-		if err := os.MkdirAll(subDir, 0755); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建上传目录失败"})
-			return
-		}
-
 		ext := filepath.Ext(fileHeader.Filename)
 		storedRelPath := filepath.Join("uploads", fileID[:2], fileID+ext)
 		fullDstPath := filepath.Join(h.cfg.DataDir, storedRelPath)
@@ -233,7 +227,16 @@ func (h *ItemsHandler) UploadFiles(c *gin.Context) {
 			continue
 		}
 
+		// Prevent deletion from removing an empty directory between mkdir and open.
+		h.contentMu.Lock()
+		if err := os.MkdirAll(filepath.Dir(fullDstPath), 0755); err != nil {
+			h.contentMu.Unlock()
+			src.Close()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建上传目录失败"})
+			return
+		}
 		dst, err := os.Create(fullDstPath)
+		h.contentMu.Unlock()
 		if err != nil {
 			src.Close()
 			continue
@@ -364,7 +367,14 @@ func (h *ItemsHandler) DeleteItem(c *gin.Context) {
 	// 从磁盘删除文件
 	for _, relPath := range toDeleteFiles {
 		fullPath := filepath.Join(h.cfg.DataDir, relPath)
-		os.Remove(fullPath)
+		if err := os.Remove(fullPath); err == nil || os.IsNotExist(err) {
+			dir := filepath.Dir(relPath)
+			prefix := filepath.Base(dir)
+			if filepath.Dir(dir) == "uploads" && len(prefix) == 2 && strings.Trim(prefix, "0123456789abcdef") == "" {
+				// Rmdir only removes empty directories, leaving other uploads intact.
+				_ = syscall.Rmdir(filepath.Join(h.cfg.DataDir, dir))
+			}
+		}
 	}
 
 	// 从数据库批量删除
