@@ -14,6 +14,7 @@ export default function TextFilePage() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const parentFolder = searchParams.get('folder');
+  const openInEditor = searchParams.get('mode') === 'edit';
   const libraryUrl = parentFolder ? `/?${new URLSearchParams({ folder: parentFolder })}` : '/';
   const navigate = useNavigate();
   const { token, setToken, showToast } = useApp();
@@ -55,15 +56,15 @@ export default function TextFilePage() {
       if (signal?.aborted) return;
       setFile(data);
       setDraft(data.content);
-      setMode('preview');
-      setEditorReady(false);
+      setMode(openInEditor ? 'edit' : 'preview');
+      setEditorReady(openInEditor);
       setConflict(false);
     } catch (cause) {
       if (!signal?.aborted) setError(cause instanceof Error ? cause.message : '读取文件失败');
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [id, token, setToken]);
+  }, [id, token, setToken, openInEditor]);
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);

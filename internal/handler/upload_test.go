@@ -4,11 +4,55 @@ import (
 	"bytes"
 	"encoding/json"
 	"mime/multipart"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestEmptyMarkdownUploadCanBeEdited(t *testing.T) {
+	f := newTextFixture(t)
+	f.router.POST("/api/items/upload", f.handler.UploadFiles)
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if _, err := writer.CreateFormFile("files", "笔记.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/items/upload", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	res := httptest.NewRecorder()
+	f.router.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	var result struct {
+		Uploaded []struct {
+			ID string `json:"id"`
+		} `json:"uploaded"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || len(result.Uploaded) != 1 {
+		t.Fatal(res.Body.String(), err)
+	}
+
+	path := "/api/items/" + result.Uploaded[0].ID + "/content"
+	file := decodedText(t, f.request(http.MethodGet, path, nil, true))
+	if file["name"] != "笔记.md" || file["format"] != "markdown" || file["content"] != "" {
+		t.Fatal(file)
+	}
+	saved := decodedText(t, f.request(http.MethodPut, path, map[string]any{
+		"content": "# 笔记",
+		"version": file["version"],
+	}, true))
+	if saved["content"] != "# 笔记" {
+		t.Fatal(saved)
+	}
+}
 
 func TestUploadRejectsDeletedDirectoryAndPreflightsSize(t *testing.T) {
 	f := newTextFixture(t)

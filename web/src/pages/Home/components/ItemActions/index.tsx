@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MoreHorizontal, type LucideIcon } from 'lucide-react';
+import { ChevronDown, MoreHorizontal, type LucideIcon } from 'lucide-react';
 
 interface Action {
   label: string;
@@ -11,12 +11,14 @@ interface Action {
   destructive?: boolean;
 }
 
-interface ItemActionsProps {
-  name: string;
+type ItemActionsProps = {
   actions: Action[];
-}
+} & (
+  | { name: string; trigger?: never }
+  | { name?: never; trigger: { label: string; icon: LucideIcon } }
+);
 
-export default function ItemActions({ name, actions }: ItemActionsProps) {
+export default function ItemActions({ name, trigger, actions }: ItemActionsProps) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ left: 0, top: 0 });
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -24,6 +26,8 @@ export default function ItemActions({ name, actions }: ItemActionsProps) {
   const hideTimer = useRef<ReturnType<typeof setTimeout>>();
   const focusOnOpen = useRef(false);
   const menuId = useId();
+  const TriggerIcon = trigger?.icon ?? MoreHorizontal;
+  const menuLabel = trigger?.label ?? `${name} 的操作`;
 
   const cancelHide = () => clearTimeout(hideTimer.current);
   const close = () => {
@@ -75,7 +79,8 @@ export default function ItemActions({ name, actions }: ItemActionsProps) {
   return (
     <div className="inline-flex" onMouseEnter={() => show()} onMouseLeave={scheduleHide}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-      <button ref={triggerRef} type="button" title="更多操作" aria-label={`更多操作 ${name}`}
+      <button ref={triggerRef} type="button" aria-label={trigger?.label ?? `更多操作 ${name}`}
+        title={trigger?.label ?? '更多操作'}
         aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
         onClick={() => show(true)}
         onKeyDown={event => {
@@ -84,11 +89,14 @@ export default function ItemActions({ name, actions }: ItemActionsProps) {
             show(true);
           } else if (event.key === 'Escape') close();
         }}
-        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900">
-        <MoreHorizontal className="w-4 h-4" />
+        className={`inline-flex h-8 items-center justify-center rounded-md hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900 ${trigger
+          ? 'gap-1.5 border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 shadow-2xs'
+          : 'w-8 text-zinc-500'}`}>
+        <TriggerIcon className={trigger ? 'h-3.5 w-3.5' : 'h-4 w-4'} aria-hidden="true" />
+        {trigger && <>{trigger.label}<ChevronDown className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" /></>}
       </button>
       {open && createPortal(
-        <div ref={menuRef} id={menuId} role="menu" aria-label={`${name} 的操作`}
+        <div ref={menuRef} id={menuId} role="menu" aria-label={menuLabel}
           style={position} onMouseEnter={cancelHide} onMouseLeave={scheduleHide}
           onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
           onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) close(); }}
@@ -116,7 +124,11 @@ export default function ItemActions({ name, actions }: ItemActionsProps) {
               <a key={label} role="menuitem" tabIndex={-1} href={href} download={download} className={className} onClick={close}>{content}</a>
             ) : (
               <button key={label} type="button" role="menuitem" tabIndex={-1} className={className}
-                onClick={() => { close(); onSelect?.(); }}>{content}</button>
+                onClick={() => {
+                  close();
+                  if (trigger) triggerRef.current?.focus();
+                  onSelect?.();
+                }}>{content}</button>
             );
           })}
         </div>, document.body,

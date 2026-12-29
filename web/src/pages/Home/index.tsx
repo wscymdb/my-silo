@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Folder,
-  File,
   ChevronRight,
   Upload,
   FolderPlus,
+  FilePlus,
+  Plus,
   LayoutGrid,
   List as ListIcon,
   Copy,
@@ -23,6 +24,10 @@ import {
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../providers/AppProvider';
 import ItemActions from './components/ItemActions';
+import DeleteConfirmation from './components/DeleteConfirmation';
+import ItemIcon from './components/ItemIcon';
+import AudioPreview from './components/AudioPreview';
+import VideoPreview from './components/VideoPreview';
 import UploadDialog from './components/UploadDialog';
 import { useUploads } from '../../providers/UploadProvider';
 import { writeClipboard } from '../../lib/clipboard';
@@ -45,6 +50,15 @@ interface Item {
   allowed_ips: string;
   created_at: string;
   updated_at: string;
+}
+
+function getMediaKind(item: Item): 'audio' | 'video' | null {
+  if (item.is_dir) return null;
+  if (item.mime_type.startsWith('audio/')) return 'audio';
+  if (item.mime_type.startsWith('video/')) return 'video';
+  if (/\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|aif|aiff)$/i.test(item.name)) return 'audio';
+  if (/\.(mp4|webm|mov|m4v|ogv|mkv|avi)$/i.test(item.name)) return 'video';
+  return null;
 }
 
 export default function HomePage() {
@@ -70,11 +84,33 @@ export default function HomePage() {
   const textFileUrl = (id: string) => `/files/${id}${currentFolderId ? `?${new URLSearchParams({ folder: currentFolderId })}` : ''}`;
   const [breadcrumbs, setBreadcrumbs] = useState<Breadcrumb[]>([]);
   const [items, setItems] = useState<Item[]>([]);
+  const [itemsFolderId, setItemsFolderId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [batchSelection, setBatchSelection] = useState<{ folderId: string; ids: Set<string> } | null>(null);
+  const [deletingBatch, setDeletingBatch] = useState(false);
+  const batchInFlight = useRef(false);
+  const [deleteConfirmation, setDeleteConfirmation] = useState<{
+    folderId: string;
+    description: string;
+    onConfirm: () => void;
+  } | null>(null);
+  const batch = viewMode === 'list' && batchSelection?.folderId === currentFolderId ? batchSelection : null;
   const [previewImage, setPreviewImage] = useState<Item | null>(null);
+
+  const [mediaPreview, setMediaPreview] = useState<{ item: Item; kind: 'audio' | 'video' } | null>(null);
+
+  const openMediaPreview = (event: React.MouseEvent, item: Item, kind: 'audio' | 'video') => {
+    event.stopPropagation();
+    setMediaPreview({ item, kind });
+  };
+
+  const previewItemIcon = (item: Item, kind: ReturnType<typeof getMediaKind>) => {
+    if (item.mime_type.startsWith('image/')) setPreviewImage(item);
+    else if (kind) setMediaPreview({ item, kind });
+  };
 
   // 文件名修改与超长 Tooltip 状态
   const isTextFile = (item: Item) => !item.is_dir && /\.(md|txt)$/i.test(item.name);
@@ -100,8 +136,12 @@ export default function HomePage() {
   }, [previewImage]);
 
   // 弹窗状态
-  const [newFolderOpen, setNewFolderOpen] = useState<boolean>(false);
-  const [newFolderName, setNewFolderName] = useState<string>('');
+  const [createKind, setCreateKind] = useState<'folder' | 'file' | null>(null);
+  const [createName, setCreateName] = useState('');
+  const [createError, setCreateError] = useState('');
+  const [creating, setCreating] = useState(false);
+  const createInFlight = useRef(false);
+  const createDialog = useRef<HTMLDialogElement>(null);
   const [ipModalItem, setIpModalItem] = useState<Item | null>(null);
   const [ipAccessType, setIpAccessType] = useState<'public' | 'ip_whitelist' | 'private'>('public');
   const [ipAllowedStr, setIpAllowedStr] = useState<string>('');
@@ -111,10 +151,23 @@ export default function HomePage() {
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [uploadDialog, setUploadDialog] = useState<{ files: File[]; folder: string; path: Breadcrumb[] } | null>(null);
   const uploadFiles = (files: FileList | File[] = []) => {
-    if (uploadDialog) return;
+    if (uploadDialog || createKind || deleteConfirmation) return;
     setIsDragging(false);
     setUploadDialog({ files: Array.from(files), folder: currentFolderId, path: breadcrumbs });
   };
+
+  useEffect(() => {
+    const dialog = createDialog.current;
+    if (!createKind || !dialog) return;
+    dialog.showModal();
+    dialog.querySelector('input')?.focus();
+    return () => dialog.close();
+  }, [createKind]);
+
+  useEffect(() => {
+    setBatchSelection(null);
+    setDeleteConfirmation(null);
+  }, [currentFolderId]);
 
   useEffect(() => {
     if (token) {
@@ -148,8 +201,11 @@ export default function HomePage() {
         return;
       }
       if (!res.ok) throw new Error(data.error || '获取文件列表失败');
-      setItems(data.items || []);
+      const loadedItems: Item[] = data.items || [];
+      setItems(loadedItems);
+      setItemsFolderId(folderId);
       setBreadcrumbs(data.breadcrumbs || []);
+      return loadedItems;
     } catch {
       if (!controller.signal.aborted) showToast('获取文件列表失败');
     } finally {
@@ -164,7 +220,7 @@ export default function HomePage() {
   // 监听剪贴板粘贴直接上传
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
-      if (!token || uploadDialog) return;
+      if (!token || uploadDialog || createKind || deleteConfirmation) return;
       const clipboardItems = e.clipboardData?.items;
       if (!clipboardItems) return;
       const files: File[] = [];
@@ -181,45 +237,89 @@ export default function HomePage() {
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [token, currentFolderId, uploadDialog]);
+  }, [token, currentFolderId, uploadDialog, createKind, deleteConfirmation]);
 
-  const handleCreateFolder = async (e: React.FormEvent) => {
+  const openCreate = (kind: 'folder' | 'file') => {
+    setCreateName('');
+    setCreateError('');
+    setCreateKind(kind);
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newFolderName.trim()) return;
+    if (!createKind || createInFlight.current) return;
+
+    const isFile = createKind === 'file';
+    const name = createName.trim();
+    if (!name || (isFile && (/[\\/:*?"<>|\x00-\x1f]/.test(name) || name === '.' || name === '..'))) {
+      setCreateError(isFile ? '请输入有效的文件名' : '请输入文件夹名称');
+      return;
+    }
+
+    const filename = name.includes('.') ? name : `${name}.txt`;
+    if (isFile && !/^.+\.(txt|md)$/i.test(filename)) {
+      setCreateError('文件名须以 .txt 或 .md 结尾');
+      return;
+    }
+
+    const folderId = currentFolderId;
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    let body: BodyInit;
+    if (isFile) {
+      const form = new FormData();
+      form.append('files', new Blob([], { type: 'text/plain' }), filename);
+      form.append('parent_id', folderId);
+      body = form;
+    } else {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify({ parent_id: folderId, name });
+    }
+
+    createInFlight.current = true;
+    setCreating(true);
+    setCreateError('');
     try {
-      const res = await fetch('/api/items/folder', {
+      const res = await fetch(isFile ? '/api/items/upload' : '/api/items/folder', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          parent_id: currentFolderId,
-          name: newFolderName.trim()
-        })
+        headers,
+        body,
       });
-      if (res.ok) {
-        setNewFolderName('');
-        setNewFolderOpen(false);
-        fetchItems(currentFolderId);
-        showToast('文件夹已创建');
-      } else {
-        const err = await res.json();
-        showToast(err.error || '创建失败');
+      if (res.status === 401) {
+        setToken('');
+        return;
       }
-    } catch {
-      showToast('创建出错');
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || '创建失败');
+
+      if (isFile) {
+        const id = data?.uploaded?.[0]?.id;
+        if (typeof id !== 'string' || !id) throw new Error('服务器未确认文件已创建');
+        const params = new URLSearchParams({ mode: 'edit' });
+        if (folderId) params.set('folder', folderId);
+        setCreateKind(null);
+        navigate(`/files/${encodeURIComponent(id)}?${params}`);
+        return;
+      }
+
+      setCreateKind(null);
+      void fetchItems(folderId);
+      showToast('文件夹已创建');
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : '创建失败');
+    } finally {
+      createInFlight.current = false;
+      setCreating(false);
     }
   };
 
-  const handleDelete = async (item: Item, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    if (!confirm(`确定删除 "${item.name}" 吗？`)) return;
+  const deleteItem = (id: string) => fetch(`/api/items/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  const handleDelete = async (item: Item) => {
     try {
-      const res = await fetch(`/api/items/${item.id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await deleteItem(item.id);
       if (res.ok) {
         showToast('已删除');
         if (selectedItemId === item.id) setSelectedItemId(null);
@@ -228,6 +328,14 @@ export default function HomePage() {
     } catch {
       showToast('删除请求异常');
     }
+  };
+
+  const confirmItemDeletion = (item: Item) => {
+    setDeleteConfirmation({
+      folderId: currentFolderId,
+      description: `确定永久删除「${item.name}」吗？${item.is_dir ? '文件夹内的内容也会一并删除。' : ''}`,
+      onConfirm: () => void handleDelete(item),
+    });
   };
 
   const openIpModal = async (item: Item, e?: React.MouseEvent) => {
@@ -346,14 +454,82 @@ export default function HomePage() {
   const filteredItems = items.filter(it =>
     it.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
+  const selectedForDeletion = batch ? filteredItems.filter(item => batch.ids.has(item.id)) : [];
+  const allVisibleSelected = filteredItems.length > 0 && selectedForDeletion.length === filteredItems.length;
+
+  const setBatchChecked = (targets: Item[], checked: boolean) => {
+    setBatchSelection(selection => {
+      if (!selection || selection.folderId !== currentFolderId) return selection;
+      const ids = new Set(selection.ids);
+      for (const { id } of targets) {
+        if (checked) ids.add(id);
+        else ids.delete(id);
+      }
+      return { ...selection, ids };
+    });
+  };
+
+  const handleBatchDelete = async () => {
+    if (!batch || !selectedForDeletion.length || batchInFlight.current) return;
+    const targets = selectedForDeletion;
+    batchInFlight.current = true;
+    setDeletingBatch(true);
+    const deleted = new Set<string>();
+    try {
+      for (const { id } of targets) {
+        try {
+          const response = await deleteItem(id);
+          if (response.status === 401) {
+            setToken('');
+            showToast('登录已失效，批量删除已停止');
+            return;
+          }
+          if (response.ok || response.status === 404) deleted.add(id);
+        } catch {
+          // Continue so a failed request only affects its own item.
+        }
+      }
+      const freshItems = await fetchItems(batch.folderId);
+      if (freshItems) {
+        const remaining = new Set(freshItems.map(item => item.id));
+        for (const { id } of targets) {
+          if (remaining.has(id)) deleted.delete(id);
+          else deleted.add(id);
+        }
+      } else if (currentFolderRef.current === batch.folderId) {
+        setItems(current => current.filter(item => !deleted.has(item.id)));
+      }
+      setBatchSelection(selection => {
+        if (selection !== batch) return selection;
+        const ids = new Set([...selection.ids].filter(id => !deleted.has(id)));
+        return ids.size ? { ...selection, ids } : null;
+      });
+      const failed = targets.length - deleted.size;
+      showToast(failed ? `已删除 ${deleted.size} 项，${failed} 项删除失败` : `已删除 ${deleted.size} 项`);
+    } finally {
+      batchInFlight.current = false;
+      setDeletingBatch(false);
+    }
+  };
+
+  const confirmBatchDeletion = () => {
+    if (!batch || !selectedForDeletion.length || batchInFlight.current) return;
+    const folderCount = selectedForDeletion.filter(item => item.is_dir).length;
+    const folderWarning = folderCount ? `其中 ${folderCount} 个文件夹及其内容也会被删除。` : '';
+    setDeleteConfirmation({
+      folderId: batch.folderId,
+      description: `确定永久删除选中的 ${selectedForDeletion.length} 项吗？${folderWarning}`,
+      onConfirm: () => void handleBatchDelete(),
+    });
+  };
 
   // ==================== shadcn/ui 风格：纯正亮色全屏 ====================
   return (
     <div
       className="min-h-screen w-full bg-white flex flex-col font-sans text-zinc-950 selection:bg-zinc-900 selection:text-white"
       onDragOver={e => {
-        if (uploadDialog) return;
         e.preventDefault();
+        if (uploadDialog || createKind || deleteConfirmation) return;
         setIsDragging(true);
       }}
       onDragLeave={e => {
@@ -412,19 +588,19 @@ export default function HomePage() {
               type="text"
               placeholder="搜索项目..."
               value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
+              onChange={e => {
+                setSearchQuery(e.target.value);
+                if (batch) setBatchSelection({ ...batch, ids: new Set() });
+              }}
+              disabled={deletingBatch}
               className="flex h-8 w-44 focus:w-60 rounded-md border border-zinc-200 bg-white pl-8 pr-3 text-xs shadow-2xs transition-all placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-950"
             />
           </div>
 
-          {/* 新建文件夹 (Outline 按钮) */}
-          <button
-            onClick={() => setNewFolderOpen(true)}
-            className="inline-flex h-8 items-center justify-center rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 shadow-2xs hover:bg-zinc-100 hover:text-zinc-900 transition-colors gap-1.5"
-          >
-            <FolderPlus className="w-3.5 h-3.5 text-zinc-500" />
-            新建文件夹
-          </button>
+          <ItemActions trigger={{ label: '新建', icon: Plus }} actions={[
+            { label: '新建文件夹', icon: FolderPlus, onSelect: () => openCreate('folder') },
+            { label: '新建文件', icon: FilePlus, onSelect: () => openCreate('file') },
+          ]} />
 
           {/* 上传文件 (Primary 黑底白字主按钮) */}
           <button
@@ -451,7 +627,11 @@ export default function HomePage() {
               <ListIcon className="w-3.5 h-3.5" />
             </button>
             <button
-              onClick={() => setViewMode('grid')}
+              onClick={() => {
+                setBatchSelection(null);
+                setViewMode('grid');
+              }}
+              disabled={deletingBatch}
               className={`inline-flex h-7 w-7 items-center justify-center rounded-[4px] transition-all ${
                 viewMode === 'grid'
                   ? 'bg-white text-zinc-950 shadow-2xs font-medium'
@@ -489,7 +669,7 @@ export default function HomePage() {
           <div className="h-64 flex items-center justify-center text-xs text-zinc-400">
             正在读取...
           </div>
-        ) : filteredItems.length === 0 ? (
+        ) : filteredItems.length === 0 && !batch ? (
           <div className="h-80 flex flex-col items-center justify-center text-center">
             <div className="w-12 h-12 rounded-full border border-dashed border-zinc-300 flex items-center justify-center mb-3 text-zinc-400">
               <Folder className="w-5 h-5 stroke-1" />
@@ -503,25 +683,66 @@ export default function HomePage() {
             <table className="w-full caption-bottom text-xs text-left">
               <thead className="[&_tr]:border-b border-zinc-200 bg-zinc-50/40">
                 <tr className="border-b transition-colors">
+                  {batch && (
+                    <th scope="col" className="w-10 pl-4 align-middle">
+                      <input type="checkbox" aria-label="全选当前列表" checked={allVisibleSelected}
+                        ref={input => { if (input) input.indeterminate = !allVisibleSelected && selectedForDeletion.length > 0; }}
+                        disabled={deletingBatch || !filteredItems.length} onChange={event => setBatchChecked(filteredItems, event.target.checked)}
+                        className="h-4 w-4 align-middle accent-zinc-900" />
+                    </th>
+                  )}
                   <th className="h-10 px-4 text-left align-middle font-medium text-zinc-500">名称</th>
                   <th className="h-10 px-4 text-left align-middle font-medium text-zinc-500">访问权限</th>
                   <th className="h-10 px-4 text-left align-middle font-medium text-zinc-500">大小</th>
                   <th className="h-10 px-4 text-left align-middle font-medium text-zinc-500">修改时间</th>
-                  <th className="h-10 px-4 text-right align-middle font-medium text-zinc-500">操作</th>
+                  <th scope="col" className="h-10 px-4 text-right align-middle font-medium text-zinc-500">
+                    <span className="sr-only">操作</span>
+                    <div className="inline-flex items-center gap-2 whitespace-nowrap">
+                      {batch ? (
+                        <>
+                          <span role="status">已选 {selectedForDeletion.length} 项</span>
+                          <button type="button" disabled={deletingBatch || loading || !selectedForDeletion.length}
+                            onClick={confirmBatchDeletion}
+                            className="h-7 rounded-md px-2 text-red-600 hover:bg-red-50 disabled:opacity-40">
+                            {deletingBatch ? '删除中…' : '删除'}
+                          </button>
+                          <button type="button" disabled={deletingBatch} onClick={() => setBatchSelection(null)}
+                            className="h-7 rounded-md px-2 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40">
+                            取消多选
+                          </button>
+                        </>
+                      ) : (
+                        <button type="button" disabled={loading || deletingBatch || itemsFolderId !== currentFolderId}
+                          onClick={() => setBatchSelection({ folderId: currentFolderId, ids: new Set() })}
+                          className="h-7 rounded-md px-2 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40">
+                          多选
+                        </button>
+                      )}
+                    </div>
+                  </th>
                 </tr>
               </thead>
               <tbody className="[&_tr:last-child]:border-0 divide-y divide-zinc-100">
+                {batch && !filteredItems.length && (
+                  <tr><td colSpan={6} className="h-24 text-center text-zinc-500">没有匹配的项目</td></tr>
+                )}
                 {filteredItems.map(item => {
-                  const isSelected = selectedItemId === item.id;
+                  const checked = batch?.ids.has(item.id) ?? false;
+                  const isSelected = batch ? checked : selectedItemId === item.id;
+                  const mediaKind = getMediaKind(item);
                   return (
                     <tr
                       key={item.id}
                       onClick={e => {
                         e.stopPropagation();
-                        setSelectedItemId(item.is_dir ? null : item.id);
+                        if (batch) {
+                          if (!deletingBatch && e.detail <= 1) setBatchChecked([item], !checked);
+                        } else {
+                          setSelectedItemId(item.is_dir ? null : item.id);
+                        }
                       }}
                       onDoubleClick={() => {
-                        if (item.is_dir) setCurrentFolderId(item.id);
+                        if (item.is_dir && !batch) setCurrentFolderId(item.id);
                       }}
                       className={`group cursor-pointer transition-colors ${item.is_dir ? 'select-none' : ''} ${
                         isSelected
@@ -529,28 +750,16 @@ export default function HomePage() {
                           : 'hover:bg-zinc-50/70'
                       }`}
                     >
+                      {batch && (
+                        <td className="w-10 pl-4 align-middle">
+                          <input type="checkbox" aria-label={`选择 ${item.name}`} checked={checked} disabled={deletingBatch}
+                            onClick={event => event.stopPropagation()}
+                            onChange={event => setBatchChecked([item], event.target.checked)}
+                            className="h-4 w-4 align-middle accent-zinc-900" />
+                        </td>
+                      )}
                       <td className="p-2.5 px-4 align-middle font-medium text-zinc-900 flex items-center gap-2.5">
-                        {item.is_dir ? (
-                          <Folder className="w-4 h-4 text-zinc-600 fill-zinc-600/10 shrink-0" />
-                        ) : item.mime_type.startsWith('image/') ? (
-                          <div
-                            onClick={e => {
-                              e.stopPropagation();
-                              setPreviewImage(item);
-                            }}
-                            className="w-7 h-7 rounded border border-zinc-200 overflow-hidden shrink-0 bg-zinc-50 cursor-zoom-in hover:border-zinc-400 transition-colors"
-                            title="点击查看大图"
-                          >
-                            <img
-                              src={`/f/${item.id}`}
-                              alt={item.name}
-                              className="w-full h-full object-cover"
-                              loading="lazy"
-                            />
-                          </div>
-                        ) : (
-                          <File className="w-4 h-4 text-zinc-400 shrink-0" />
-                        )}
+                        <ItemIcon item={item} playable={!!mediaKind} view="list" onPreview={() => previewItemIcon(item, mediaKind)} />
                         {renamingId === item.id ? (
                           <input
                             type="text"
@@ -572,7 +781,10 @@ export default function HomePage() {
                           />
                         ) : (
                           <>
-                            {isTextFile(item) ? (
+                            {mediaKind ? (
+                              <button type="button" title="播放" onClick={event => openMediaPreview(event, item, mediaKind)}
+                                className="min-w-0 truncate text-xs font-medium text-zinc-900 hover:underline underline-offset-2">{item.name}</button>
+                            ) : isTextFile(item) ? (
                               <Link to={textFileUrl(item.id)} onClick={e => e.stopPropagation()}
                                 className="truncate max-w-[240px] sm:max-w-md text-zinc-900 hover:underline underline-offset-2"
                                 onMouseEnter={e => handleMouseEnterFileName(e, item.name)} onMouseLeave={handleMouseLeaveFileName}>
@@ -644,7 +856,7 @@ export default function HomePage() {
                               { label: '下载', icon: Download, href: `/d/${item.id}`, download: true },
                             ] : []),
                             { label: '配置 IP 权限', icon: SlidersHorizontal, onSelect: () => openIpModal(item) },
-                            { label: '删除', icon: Trash2, destructive: true, onSelect: () => handleDelete(item) },
+                            { label: '删除', icon: Trash2, destructive: true, onSelect: () => confirmItemDeletion(item) },
                           ]} />
                         </div>
                       </td>
@@ -659,6 +871,7 @@ export default function HomePage() {
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
             {filteredItems.map(item => {
               const isSelected = selectedItemId === item.id;
+              const mediaKind = getMediaKind(item);
               return (
                 <div
                   key={item.id}
@@ -689,25 +902,15 @@ export default function HomePage() {
                   <div
                     className="h-16 flex items-center justify-center mb-2"
                     onClick={e => {
-                      if (item.mime_type.startsWith('image/')) {
+                      if (mediaKind === 'video') {
+                        openMediaPreview(e, item, mediaKind);
+                      } else if (!item.is_dir && item.mime_type.startsWith('image/')) {
                         e.stopPropagation();
                         setPreviewImage(item);
                       }
                     }}
                   >
-                    {item.is_dir ? (
-                      <Folder className="w-10 h-10 text-zinc-700 fill-zinc-700/10" />
-                    ) : item.mime_type.startsWith('image/') ? (
-                      <img
-                        src={`/f/${item.id}`}
-                        alt={item.name}
-                        className="w-14 h-14 object-cover rounded-md border border-zinc-200 shadow-2xs cursor-zoom-in hover:scale-105 transition-transform"
-                        loading="lazy"
-                        title="点击查看大图"
-                      />
-                    ) : (
-                      <File className="w-8 h-8 text-zinc-400" />
-                    )}
+                    <ItemIcon item={item} playable={!!mediaKind} view="grid" onPreview={() => previewItemIcon(item, mediaKind)} />
                   </div>
                   <div className="w-full text-center">
                     {renamingId === item.id ? (
@@ -730,8 +933,11 @@ export default function HomePage() {
                         className="h-6 w-full rounded border border-zinc-950 bg-white px-1.5 text-center text-xs font-medium text-zinc-900 shadow-2xs focus:outline-none focus:ring-1 focus:ring-zinc-950"
                       />
                     ) : (
-                      <div className="flex min-w-0 items-center justify-center gap-1">
-                        {isTextFile(item) ? (
+                      <div className="flex h-8 min-w-0 items-center justify-center">
+                        {mediaKind ? (
+                          <button type="button" title="播放" onClick={event => openMediaPreview(event, item, mediaKind)}
+                            className="min-w-0 truncate text-xs font-medium text-zinc-900 hover:underline underline-offset-2">{item.name}</button>
+                        ) : isTextFile(item) ? (
                           <Link to={textFileUrl(item.id)} onClick={e => e.stopPropagation()}
                             className="min-w-0 truncate text-xs font-medium text-zinc-900 hover:underline underline-offset-2"
                             onMouseEnter={e => handleMouseEnterFileName(e, item.name)} onMouseLeave={handleMouseLeaveFileName}>
@@ -749,7 +955,7 @@ export default function HomePage() {
                           onDoubleClick={e => e.stopPropagation()}
                           title="重命名"
                           aria-label={`重命名 ${item.name}`}
-                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-opacity hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+                          className="absolute left-1.5 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 transition-opacity hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
@@ -766,42 +972,66 @@ export default function HomePage() {
         )}
       </main>
 
+      {deleteConfirmation?.folderId === currentFolderId && (
+        <DeleteConfirmation
+          description={deleteConfirmation.description}
+          onCancel={() => setDeleteConfirmation(null)}
+          onConfirm={() => {
+            setDeleteConfirmation(null);
+            deleteConfirmation.onConfirm();
+          }}
+        />
+      )}
+
       {uploadDialog && <UploadDialog initialFolder={uploadDialog.folder} initialPath={uploadDialog.path} initialFiles={uploadDialog.files}
         onClose={() => setUploadDialog(null)} onDirectoryCreated={() => void fetchItems(currentFolderRef.current)} />}
 
-      {/* shadcn 规范 Modal 弹窗：新建文件夹 */}
-      {newFolderOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-lg border border-zinc-200 bg-white p-6 shadow-lg animate-in fade-in-0 zoom-in-95">
-            <h3 className="text-base font-semibold leading-none tracking-tight text-zinc-900 mb-1.5">新建文件夹</h3>
-            <p className="text-xs text-zinc-500 mb-4">输入需要创建的目录名称：</p>
-            <form onSubmit={handleCreateFolder}>
-              <input
-                type="text"
-                autoFocus
-                placeholder="例如：博客配图、文档"
-                value={newFolderName}
-                onChange={e => setNewFolderName(e.target.value)}
-                className="flex h-9 w-full rounded-md border border-zinc-200 bg-transparent px-3 py-1 text-xs shadow-2xs transition-colors placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-950 mb-4"
-              />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setNewFolderOpen(false)}
-                  className="inline-flex h-8 items-center justify-center rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 shadow-2xs hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  className="inline-flex h-8 items-center justify-center rounded-md bg-zinc-900 px-3.5 text-xs font-medium text-zinc-50 shadow-xs hover:bg-zinc-900/90 transition-colors"
-                >
-                  创建
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {createKind && (
+        <dialog ref={createDialog} aria-labelledby="create-item-title"
+          className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-lg border border-zinc-200 bg-white p-6 shadow-lg backdrop:bg-black/60"
+          onCancel={event => {
+            event.preventDefault();
+            if (!creating) setCreateKind(null);
+          }}>
+          <h3 id="create-item-title" className="mb-4 text-base font-semibold leading-none tracking-tight text-zinc-900">
+            {createKind === 'file' ? '新建文件' : '新建文件夹'}
+          </h3>
+          <form onSubmit={handleCreate}>
+            <label htmlFor="create-item-name" className="mb-1.5 block text-xs font-medium">
+              {createKind === 'file' ? '文件名' : '文件夹名称'}
+            </label>
+            <input
+              id="create-item-name"
+              type="text"
+              disabled={creating}
+              placeholder={createKind === 'file' ? '例如：笔记.md' : '例如：文档'}
+              value={createName}
+              onChange={e => { setCreateName(e.target.value); setCreateError(''); }}
+              aria-invalid={!!createError}
+              aria-describedby={createError ? 'create-item-error' : createKind === 'file' ? 'create-file-formats' : undefined}
+              className={`flex h-9 w-full rounded-md border bg-transparent px-3 py-1 text-xs shadow-2xs transition-colors placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-1 ${createError ? 'border-red-400 focus-visible:ring-red-500' : 'border-zinc-200 focus-visible:ring-zinc-950'}`}
+            />
+            {createError && <p id="create-item-error" role="alert" className="mt-1.5 text-xs text-red-600">{createError}</p>}
+            {createKind === 'file' && !createError && <p id="create-file-formats" className="mt-1.5 text-xs text-zinc-500">支持 .txt 和 .md，默认使用 .txt。</p>}
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={creating}
+                onClick={() => setCreateKind(null)}
+                className="inline-flex h-8 items-center justify-center rounded-md border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 shadow-2xs hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={creating}
+                className="inline-flex h-8 items-center justify-center rounded-md bg-zinc-900 px-3.5 text-xs font-medium text-zinc-50 shadow-xs hover:bg-zinc-900/90 transition-colors disabled:opacity-50"
+              >
+                {creating ? '创建中…' : '创建'}
+              </button>
+            </div>
+          </form>
+        </dialog>
       )}
 
       {/* shadcn 规范 Modal 弹窗：IP 与访问控制 */}
@@ -933,6 +1163,10 @@ export default function HomePage() {
           </div>
         </div>
       )}
+
+      {mediaPreview?.kind === 'audio' && <AudioPreview key={mediaPreview.item.id} item={mediaPreview.item} onClose={() => setMediaPreview(null)} />}
+      {mediaPreview?.kind === 'video' && <VideoPreview key={mediaPreview.item.id} item={mediaPreview.item} onClose={() => setMediaPreview(null)}
+        onCopy={() => void copyLink(mediaPreview.item.id, mediaPreview.item.name, 'url')} />}
 
       {/* shadcn 风格大图查看器 Lightbox Dialog */}
       {previewImage && (
