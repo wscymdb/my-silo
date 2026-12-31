@@ -23,6 +23,9 @@ body {
 .markdown-preview code { border-radius: 4px; background: #f4f4f5; padding: .15em .35em; font-size: .9em; }
 .markdown-preview pre { overflow: auto; border: 1px solid #e4e4e7; border-radius: 8px; padding: 16px; background: #fafafa; }
 .markdown-preview pre code { padding: 0; background: transparent; }
+.markdown-preview pre code.hljs { overflow: visible; }
+.markdown-preview .markdown-code-block { margin: 1em 0; }
+.markdown-preview .markdown-code-block pre { margin: 0; padding-right: 3rem; }
 .markdown-preview table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
 .markdown-preview th, .markdown-preview td { border: 1px solid #e4e4e7; padding: 6px 12px; text-align: left; }
 .markdown-preview th { background: #fafafa; font-weight: 600; }

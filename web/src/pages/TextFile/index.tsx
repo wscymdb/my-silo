@@ -2,9 +2,12 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Copy, Download, FileText, RefreshCw, Save } from 'lucide-react';
 import Markdown from 'react-markdown';
+import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
+import 'highlight.js/styles/github.css';
 import { useApp } from '../../providers/AppProvider';
 import { writeClipboard } from '../../lib/clipboard';
+import MarkdownCodeBlock from './components/MarkdownCodeBlock';
 import { readTextResponse, type TextFileData } from './readTextResponse';
 const TextEditor = lazy(() => import('./components/TextEditor'));
 
@@ -155,7 +158,8 @@ export default function TextFilePage() {
             </section>
             <section aria-label="预览区域" className={`min-h-0 min-w-0 overflow-auto p-5 md:p-8 ${mode === 'edit' ? 'hidden' : ''}`}>
               {isMarkdown ? <div className="markdown-preview mx-auto max-w-3xl">
-                <Markdown remarkPlugins={[remarkGfm]} skipHtml components={{
+                <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]} skipHtml components={{
+                  pre: MarkdownCodeBlock,
                   a: ({ children, href, title }) => <a href={href} title={title} target="_blank" rel="noopener noreferrer">{children}</a>,
                 }}>{draft}</Markdown>
               </div> : <pre className="mx-auto max-w-4xl whitespace-pre-wrap break-words font-mono text-sm leading-7 text-zinc-700">{draft || '（空文件）'}</pre>}
