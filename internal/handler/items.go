@@ -90,8 +90,14 @@ func (h *ItemsHandler) ListItems(c *gin.Context) {
 
 	// 2. 递归回溯构建面包屑导航（从当前节点向上找 parent_id）
 	breadcrumbs := make([]model.Breadcrumb, 0)
+	visited := make(map[string]bool)
 	currID := parentID
-	for currID != "" {
+	for currID != "" && currID != "root" {
+		if visited[currID] {
+			c.JSON(http.StatusConflict, gin.H{"error": "目录存在循环引用"})
+			return
+		}
+		visited[currID] = true
 		var name string
 		var nextPID sql.NullString
 		err := h.db.QueryRow("SELECT name, parent_id FROM items WHERE id = ? AND is_dir = 1", currID).Scan(&name, &nextPID)
@@ -299,6 +305,10 @@ func (h *ItemsHandler) UpdateItem(c *gin.Context) {
 		return
 	}
 
+	if req.ParentID != nil && !h.moveItems(c, []string{id}, *req.ParentID) {
+		return
+	}
+
 	if req.Name != nil {
 		cleanName := strings.TrimSpace(*req.Name)
 		if cleanName != "" && !strings.ContainsAny(cleanName, `/\:*?"<>|`) {
@@ -312,14 +322,6 @@ func (h *ItemsHandler) UpdateItem(c *gin.Context) {
 
 	if req.AllowedIPs != nil {
 		h.db.Exec("UPDATE items SET allowed_ips = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", *req.AllowedIPs, id)
-	}
-
-	if req.ParentID != nil {
-		if *req.ParentID == "" || *req.ParentID == "root" {
-			h.db.Exec("UPDATE items SET parent_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?", id)
-		} else {
-			h.db.Exec("UPDATE items SET parent_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", *req.ParentID, id)
-		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "更新成功"})

@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Upload,
   FolderPlus,
+  FolderInput,
   FilePlus,
   Plus,
   LayoutGrid,
@@ -24,6 +25,7 @@ import {
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../providers/AppProvider';
 import ItemActions from './components/ItemActions';
+import MoveDialog from './components/MoveDialog';
 import DeleteConfirmation from './components/DeleteConfirmation';
 import ItemIcon from './components/ItemIcon';
 import AudioPreview from './components/AudioPreview';
@@ -92,6 +94,7 @@ export default function HomePage() {
   const [batchSelection, setBatchSelection] = useState<{ folderId: string; ids: Set<string> } | null>(null);
   const [deletingBatch, setDeletingBatch] = useState(false);
   const batchInFlight = useRef(false);
+  const [moveSelection, setMoveSelection] = useState<{ folderId: string; items: Item[] } | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState<{
     folderId: string;
     description: string;
@@ -151,7 +154,7 @@ export default function HomePage() {
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [uploadDialog, setUploadDialog] = useState<{ files: File[]; folder: string; path: Breadcrumb[] } | null>(null);
   const uploadFiles = (files: FileList | File[] = []) => {
-    if (uploadDialog || createKind || deleteConfirmation) return;
+    if (uploadDialog || createKind || deleteConfirmation || moveSelection) return;
     setIsDragging(false);
     setUploadDialog({ files: Array.from(files), folder: currentFolderId, path: breadcrumbs });
   };
@@ -167,6 +170,7 @@ export default function HomePage() {
   useEffect(() => {
     setBatchSelection(null);
     setDeleteConfirmation(null);
+    setMoveSelection(null);
   }, [currentFolderId]);
 
   useEffect(() => {
@@ -220,7 +224,7 @@ export default function HomePage() {
   // 监听剪贴板粘贴直接上传
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
-      if (!token || uploadDialog || createKind || deleteConfirmation) return;
+      if (!token || uploadDialog || createKind || deleteConfirmation || moveSelection) return;
       const clipboardItems = e.clipboardData?.items;
       if (!clipboardItems) return;
       const files: File[] = [];
@@ -237,7 +241,7 @@ export default function HomePage() {
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [token, currentFolderId, uploadDialog, createKind, deleteConfirmation]);
+  }, [token, currentFolderId, uploadDialog, createKind, deleteConfirmation, moveSelection]);
 
   const openCreate = (kind: 'folder' | 'file') => {
     setCreateName('');
@@ -454,8 +458,13 @@ export default function HomePage() {
   const filteredItems = items.filter(it =>
     it.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
-  const selectedForDeletion = batch ? filteredItems.filter(item => batch.ids.has(item.id)) : [];
-  const allVisibleSelected = filteredItems.length > 0 && selectedForDeletion.length === filteredItems.length;
+  const selectedBatchItems = batch ? filteredItems.filter(item => batch.ids.has(item.id)) : [];
+  const allVisibleSelected = filteredItems.length > 0 && selectedBatchItems.length === filteredItems.length;
+
+  const openMoveDialog = (targets: Item[]) => {
+    if (!targets.length || batchInFlight.current || itemsFolderId !== currentFolderId) return;
+    setMoveSelection({ folderId: currentFolderId, items: targets });
+  };
 
   const setBatchChecked = (targets: Item[], checked: boolean) => {
     setBatchSelection(selection => {
@@ -470,8 +479,8 @@ export default function HomePage() {
   };
 
   const handleBatchDelete = async () => {
-    if (!batch || !selectedForDeletion.length || batchInFlight.current) return;
-    const targets = selectedForDeletion;
+    if (!batch || !selectedBatchItems.length || batchInFlight.current) return;
+    const targets = selectedBatchItems;
     batchInFlight.current = true;
     setDeletingBatch(true);
     const deleted = new Set<string>();
@@ -513,12 +522,12 @@ export default function HomePage() {
   };
 
   const confirmBatchDeletion = () => {
-    if (!batch || !selectedForDeletion.length || batchInFlight.current) return;
-    const folderCount = selectedForDeletion.filter(item => item.is_dir).length;
+    if (!batch || !selectedBatchItems.length || batchInFlight.current) return;
+    const folderCount = selectedBatchItems.filter(item => item.is_dir).length;
     const folderWarning = folderCount ? `其中 ${folderCount} 个文件夹及其内容也会被删除。` : '';
     setDeleteConfirmation({
       folderId: batch.folderId,
-      description: `确定永久删除选中的 ${selectedForDeletion.length} 项吗？${folderWarning}`,
+      description: `确定永久删除选中的 ${selectedBatchItems.length} 项吗？${folderWarning}`,
       onConfirm: () => void handleBatchDelete(),
     });
   };
@@ -529,7 +538,7 @@ export default function HomePage() {
       className="min-h-screen w-full bg-white flex flex-col font-sans text-zinc-950 selection:bg-zinc-900 selection:text-white"
       onDragOver={e => {
         e.preventDefault();
-        if (uploadDialog || createKind || deleteConfirmation) return;
+        if (uploadDialog || createKind || deleteConfirmation || moveSelection) return;
         setIsDragging(true);
       }}
       onDragLeave={e => {
@@ -686,7 +695,7 @@ export default function HomePage() {
                   {batch && (
                     <th scope="col" className="w-10 pl-4 align-middle">
                       <input type="checkbox" aria-label="全选当前列表" checked={allVisibleSelected}
-                        ref={input => { if (input) input.indeterminate = !allVisibleSelected && selectedForDeletion.length > 0; }}
+                        ref={input => { if (input) input.indeterminate = !allVisibleSelected && selectedBatchItems.length > 0; }}
                         disabled={deletingBatch || !filteredItems.length} onChange={event => setBatchChecked(filteredItems, event.target.checked)}
                         className="h-4 w-4 align-middle accent-zinc-900" />
                     </th>
@@ -700,8 +709,13 @@ export default function HomePage() {
                     <div className="inline-flex items-center gap-2 whitespace-nowrap">
                       {batch ? (
                         <>
-                          <span role="status">已选 {selectedForDeletion.length} 项</span>
-                          <button type="button" disabled={deletingBatch || loading || !selectedForDeletion.length}
+                          <span role="status">已选 {selectedBatchItems.length} 项</span>
+                          <button type="button" disabled={deletingBatch || loading || !selectedBatchItems.length}
+                            onClick={() => openMoveDialog(selectedBatchItems)}
+                            className="h-7 rounded-md px-2 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-40">
+                            移动
+                          </button>
+                          <button type="button" disabled={deletingBatch || loading || !selectedBatchItems.length}
                             onClick={confirmBatchDeletion}
                             className="h-7 rounded-md px-2 text-red-600 hover:bg-red-50 disabled:opacity-40">
                             {deletingBatch ? '删除中…' : '删除'}
@@ -855,6 +869,7 @@ export default function HomePage() {
                             ...(!item.is_dir ? [
                               { label: '下载', icon: Download, href: `/d/${item.id}`, download: true },
                             ] : []),
+                            { label: '移动到…', icon: FolderInput, onSelect: () => openMoveDialog([item]) },
                             { label: '配置 IP 权限', icon: SlidersHorizontal, onSelect: () => openIpModal(item) },
                             { label: '删除', icon: Trash2, destructive: true, onSelect: () => confirmItemDeletion(item) },
                           ]} />
@@ -895,10 +910,15 @@ export default function HomePage() {
                       onMouseEnter={e => showTooltip(e.currentTarget, '复制直链')}
                       onFocus={e => showTooltip(e.currentTarget, '复制直链')}
                       onMouseLeave={handleMouseLeaveFileName} onBlur={handleMouseLeaveFileName}
-                      className="absolute right-1.5 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900">
+                      className="absolute right-10 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-900">
                       <Copy className="h-3.5 w-3.5" />
                     </button>
                   )}
+                  <div className="absolute right-1.5 top-1.5">
+                    <ItemActions name={item.name} actions={[
+                      { label: '移动到…', icon: FolderInput, onSelect: () => openMoveDialog([item]) },
+                    ]} />
+                  </div>
                   <div
                     className="h-16 flex items-center justify-center mb-2"
                     onClick={e => {
@@ -971,6 +991,22 @@ export default function HomePage() {
           </div>
         )}
       </main>
+
+      {moveSelection?.folderId === currentFolderId && (
+        <MoveDialog items={moveSelection.items} sourceFolder={moveSelection.folderId}
+          onClose={() => setMoveSelection(null)}
+          onMoved={() => {
+            const ids = new Set(moveSelection.items.map(item => item.id));
+            setMoveSelection(null);
+            if (currentFolderRef.current === moveSelection.folderId) {
+              setItems(current => current.filter(item => !ids.has(item.id)));
+              setBatchSelection(null);
+              setSelectedItemId(null);
+              void fetchItems(moveSelection.folderId);
+            }
+            showToast(`已移动 ${ids.size} 项`);
+          }} />
+      )}
 
       {deleteConfirmation?.folderId === currentFolderId && (
         <DeleteConfirmation

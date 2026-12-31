@@ -108,6 +108,7 @@ func main() {
 			protected.GET("/items", itemsHandler.ListItems)
 			protected.POST("/items/folder", itemsHandler.CreateFolder)
 			protected.POST("/items/upload", itemsHandler.UploadFiles)
+			protected.POST("/items/move", itemsHandler.MoveItems)
 			protected.PATCH("/items/:id", itemsHandler.UpdateItem)
 			protected.DELETE("/items/:id", itemsHandler.DeleteItem)
 			protected.GET("/items/:id/content", itemsHandler.GetTextContent)
